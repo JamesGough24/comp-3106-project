@@ -2,6 +2,7 @@ import re
 from pathlib import Path
 from collections import Counter, defaultdict
 import json
+from fractions import Fraction
 
 # a note is made up of: optional accidental + pitch letter + octave marks + duration
 NOTE_PATTERN = re.compile(
@@ -148,7 +149,6 @@ def create_final_dataset(path):
     for error in errors[:10]:
         print(error)
 
-    
     with open("../data/final_tunes.json", "w") as f:
         json.dump(filtered_tunes, f, indent=2)
 
@@ -426,7 +426,137 @@ def scan_body(body_lines):
             i += 1
 
     return tokens
-        
+
+def parse_duration(raw):
+    if raw is None:
+        return Fraction(1)
+
+    if raw.startswith("/"):
+        slashes = len(raw) - len(raw.lstrip("/"))
+        suffix = raw[slashes:]
+        base = int(suffix) if suffix else 1
+        # e.g. "/" and "/2" both give 1/2, "//" and "//2" both give 1/4
+        multiplier = 2 ** (slashes - 1) if suffix else 2 ** slashes
+        return Fraction(1, base * multiplier)
+
+    if "/" in raw:
+        num_str, denom_str = raw.split("/", 1)
+        num = int(num_str)
+        # if nothing trails the slash (e.g. "2/") it defaults to halving by 2
+        denom = int(denom_str) if denom_str else 2
+        return Fraction(num, denom)
+
+    return Fraction(int(raw))
+
+def get_duration(raw, default_length):
+    return default_length * parse_duration(raw)
+
+def get_default_length(header):
+    default_length = Fraction(1, 8)
+
+    for line in header:
+        if line.startswith("L:"):
+            default_length = Fraction(line[2:])
+
+    return default_length
+
+def add_timing(tokens, header):
+    default_length = get_default_length(header)
+    current_onset = Fraction(0)
+
+    for token in tokens:
+
+        # handle changes to the default note length
+        if token["type"] == "FIELD" and token["field"] == "L":
+            default_length = Fraction(token["value"])
+            continue
+
+        # handle notes and chords
+        if token["type"] in ["NOTE", "CHORD"]:
+            token["onset"] = current_onset
+
+            longest_duration = Fraction(0)
+
+            for note in token["notes"]:
+                duration = get_duration(note["duration"], default_length)
+                note["duration"] = duration
+
+                if duration > longest_duration:
+                    longest_duration = duration
+
+            # advance by the longest note in the event
+            current_onset += longest_duration
+
+        # handle rests
+        elif token["type"] == "REST":
+            duration = get_duration(token["duration"], default_length)
+            token["duration"] = duration
+            token["onset"] = current_onset
+
+            current_onset += duration
+
+    return tokens
+
+def get_midi_pitch(note):
+    pitch_values = {
+        "C": 0,
+        "D": 2,
+        "E": 4,
+        "F": 5,
+        "G": 7,
+        "A": 9,
+        "B": 11
+    }
+
+    pitch = note["pitch"]
+    octave = 4
+
+    # lowercase notes are one octave higher
+    if pitch.islower():
+        octave = 5
+
+    # apostrophes raise the octave
+    octave += note["octave"].count("'")
+
+    # commas lower the octave
+    octave -= note["octave"].count(",")
+
+    midi_pitch = 12 * (octave + 1) + pitch_values[pitch.upper()]
+
+    return midi_pitch
+
+def apply_accidental(midi_pitch, accidental):
+    if accidental is None:
+        return midi_pitch
+
+    if accidental == "^":
+        return midi_pitch + 1
+    elif accidental == "^^":
+        return midi_pitch + 2
+    elif accidental == "_":
+        return midi_pitch - 1
+    elif accidental == "__":
+        return midi_pitch - 2
+    elif accidental == "=":
+        return midi_pitch
+
+    return midi_pitch
 
 if __name__ == "__main__":
-    create_final_dataset("../data/ABC_cleaned")
+#     with open("../data/final_tunes.json", "r") as f:
+#         filtered_tunes = json.load(f)
+    test_notes = [
+        {"pitch": "C", "octave": "", "accidental": None},
+        {"pitch": "D", "octave": "", "accidental": None},
+        {"pitch": "c", "octave": "", "accidental": None},
+        {"pitch": "C", "octave": "'", "accidental": None},
+        {"pitch": "G", "octave": ",", "accidental": None},
+        {"pitch": "F", "octave": "", "accidental": "^"},
+        {"pitch": "B", "octave": "", "accidental": "_"},
+        {"pitch": "F", "octave": "", "accidental": "="}
+    ]
+
+    for note in test_notes:
+        midi = get_midi_pitch(note)
+        midi = apply_accidental(midi, note["accidental"])
+        print(note, "->", midi)
