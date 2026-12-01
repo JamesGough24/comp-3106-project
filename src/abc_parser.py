@@ -1,6 +1,7 @@
 import re
 from pathlib import Path
 from collections import Counter, defaultdict
+import json
 
 # a note is made up of: optional accidental + pitch letter + octave marks + duration
 NOTE_PATTERN = re.compile(
@@ -11,7 +12,145 @@ NOTE_PATTERN = re.compile(
 )
 
 # ABC barline variants
-BARLINES = ("|:", ":|:", ":|", "||", "|]", "[|", "|")
+BARLINES = ("::", "|:", ":|:", ":|", "||", "|]", "[|", "|")
+
+def create_final_dataset(path):
+    """
+    Build final dataset for training, free of unsupported notation
+    """
+
+    data_dir = Path(path)
+    
+    def extract_tunes(abc_text):
+        """
+        Split an ABC file containing multiple tunes
+        into individual tune strings.
+        """
+
+        # Find each line beginning with "X:"
+        parts = re.split(
+            r"(?m)(?=^X\s*:)",
+            abc_text
+        )
+
+        # Remove empty sections and whitespace
+        tunes = [
+            part.strip()
+            for part in parts
+            if re.match(r"^X\s*:", part.strip())
+        ]
+
+        return tunes
+
+    abc_files = sorted(data_dir.glob("*.abc"))
+    all_tunes = []
+
+    for file in abc_files:
+
+        with open(file, "r", encoding="utf-8") as f:
+            text = f.read()
+
+        tunes = extract_tunes(text)
+
+        print(f"{file.name}: {len(tunes)} tunes")
+
+        for tune in tunes:
+            all_tunes.append({
+                "source_file": file.name,
+                "abc": tune
+            })
+
+    # identify tunes that fail parsing or contain ornaments
+    excluded_abc = set()
+
+    for tune in all_tunes:
+        abc_text = tune["abc"]
+
+        try:
+            parts = split_abc_tune(abc_text)
+            scan_body(parts["body"])
+
+        except Exception:
+            excluded_abc.add(abc_text)
+            continue
+
+        # exclude tunes containing decorations/ornaments
+        if "!" in abc_text or "~" in abc_text:
+            excluded_abc.add(abc_text)
+
+
+    # keep everything else
+    filtered_tunes = [
+        tune for tune in all_tunes
+        if tune["abc"] not in excluded_abc
+    ]
+
+    print(f"Original tunes: {len(all_tunes)}")
+    print(f"Excluded tunes: {len(excluded_abc)}")
+    print(f"Remaining tunes: {len(filtered_tunes)}")
+
+    token_counts = Counter()
+    unknown_counts = Counter()
+    unknown_examples = defaultdict(list)
+    errors = []
+
+    total_tokens = 0
+    successful_tunes = 0
+
+    for tune in filtered_tunes:
+        abc_text = tune["abc"]
+
+        try:
+            parts = split_abc_tune(abc_text)
+            tokens = scan_body(parts["body"])
+
+            successful_tunes += 1
+
+            for token in tokens:
+                token_type = token["type"]
+                token_counts[token_type] += 1
+                total_tokens += 1
+
+                if token_type == "UNKNOWN":
+                    # capture the unrecognized notation
+                    raw = token.get("value", token.get("raw", str(token)))
+
+                    unknown_counts[raw] += 1
+
+                    if len(unknown_examples[raw]) < 3:
+                        unknown_examples[raw].append(abc_text[:200])
+
+        except Exception as e:
+            errors.append({
+                "error": str(e),
+                "abc_start": abc_text[:200]
+            })
+
+
+    print(f"Tunes successfully parsed: {successful_tunes}/{len(filtered_tunes)}")
+    print(f"Tune-level errors: {len(errors)}")
+    print(f"Total tokens: {total_tokens}")
+
+    print("\n--- TOKEN COUNTS ---")
+    for token_type, count in token_counts.most_common():
+        print(f"{token_type}: {count}")
+
+    print("\n--- UNKNOWN NOTATION ---")
+    print(f"Unique unknown patterns: {len(unknown_counts)}")
+    print(f"Total unknown occurrences: {sum(unknown_counts.values())}")
+
+    for raw, count in unknown_counts.most_common():
+        print(f"\n{repr(raw)}: {count} occurrences")
+        for example in unknown_examples[raw]:
+            print(f"  Example: {example}")
+
+    print("\n--- ERRORS ---")
+    for error in errors[:10]:
+        print(error)
+
+    
+    with open("../data/final_tunes.json", "w") as f:
+        json.dump(filtered_tunes, f, indent=2)
 
 def parse_note(note):
     """
@@ -253,11 +392,15 @@ def scan_body(body_lines):
 
             # rests
             if line[i] in "zZ":
+                match = re.match(r"[zZ](\d+/\d+|\d+/?\d*|/+\d*)?", line[i:])
+
                 tokens.append({
                     "type": "REST",
-                    "value": line[i]
+                    "value": line[i],
+                    "duration": match.group(1)
                 })
-                i += 1
+
+                i += len(match.group(0))
                 continue
 
             # ties
@@ -283,118 +426,7 @@ def scan_body(body_lines):
             i += 1
 
     return tokens
+        
 
 if __name__ == "__main__":
-    DATA_DIR = Path("../data/ABC_cleaned")
-
-    def extract_tunes(abc_text):
-        """
-        Split an ABC file containing multiple tunes
-        into individual tune strings.
-        """
-
-        # Find each line beginning with "X:"
-        parts = re.split(
-            r"(?m)(?=^X\s*:)",
-            abc_text
-        )
-
-        # Remove empty sections and whitespace
-        tunes = [
-            part.strip()
-            for part in parts
-            if re.match(r"^X\s*:", part.strip())
-        ]
-
-        return tunes
-
-    abc_files = sorted(DATA_DIR.glob("*.abc"))
-    all_tunes = []
-
-    for file in abc_files:
-
-        with open(file, "r", encoding="utf-8") as f:
-            text = f.read()
-
-        tunes = extract_tunes(text)
-
-        print(f"{file.name}: {len(tunes)} tunes")
-
-        for tune in tunes:
-            all_tunes.append({
-                "source_file": file.name,
-                "abc": tune
-            })
-
-    excluded_tune_ids = {"153", "197", "66", "1", "28", "88", "71"}
-
-    # filtered_tunes = [
-    #     tune for tune in all_tunes
-    #     if not any(
-    #         line.startswith("X:") and line[2:].strip() in excluded_tune_ids
-    #         for line in tune["abc"].splitlines()
-    #     )
-    # ]
-
-    # print(f"Original tunes: {len(all_tunes)}")
-    # print(f"Remaining tunes: {len(filtered_tunes)}")
-    # print(f"Excluded tunes: {len(all_tunes) - len(filtered_tunes)}")
-    
-    token_counts = Counter()
-    unknown_counts = Counter()
-    unknown_examples = defaultdict(list)
-    errors = []
-
-    total_tokens = 0
-    successful_tunes = 0
-
-    for tune in filtered_tunes:
-        abc_text = tune["abc"]
-
-        try:
-            parts = split_abc_tune(abc_text)
-            tokens = scan_body(parts["body"])
-
-            successful_tunes += 1
-
-            for token in tokens:
-                token_type = token["type"]
-                token_counts[token_type] += 1
-                total_tokens += 1
-
-                if token_type == "UNKNOWN":
-                    # Capture the unrecognized notation
-                    raw = token.get("value", token.get("raw", str(token)))
-
-                    unknown_counts[raw] += 1
-
-                    if len(unknown_examples[raw]) < 3:
-                        unknown_examples[raw].append(abc_text[:200])
-
-        except Exception as e:
-            errors.append({
-                "error": str(e),
-                "abc_start": abc_text[:200]
-            })
-
-
-    print(f"Tunes successfully parsed: {successful_tunes}/{len(all_tunes)}")
-    print(f"Tune-level errors: {len(errors)}")
-    print(f"Total tokens: {total_tokens}")
-
-    print("\n--- TOKEN COUNTS ---")
-    for token_type, count in token_counts.most_common():
-        print(f"{token_type}: {count}")
-
-    print("\n--- UNKNOWN NOTATION ---")
-    print(f"Unique unknown patterns: {len(unknown_counts)}")
-    print(f"Total unknown occurrences: {sum(unknown_counts.values())}")
-
-    for raw, count in unknown_counts.most_common():
-        print(f"\n{repr(raw)}: {count} occurrences")
-        for example in unknown_examples[raw]:
-            print(f"  Example: {example}")
-
-    print("\n--- ERRORS ---")
-    for error in errors[:10]:
-        print(error)
+    create_final_dataset("../data/ABC_cleaned")
