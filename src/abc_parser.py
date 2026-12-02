@@ -3,6 +3,7 @@ from pathlib import Path
 from collections import Counter, defaultdict
 import json
 from fractions import Fraction
+import pretty_midi
 
 # a note is made up of: optional accidental + pitch letter + octave marks + duration
 NOTE_PATTERN = re.compile(
@@ -542,21 +543,351 @@ def apply_accidental(midi_pitch, accidental):
 
     return midi_pitch
 
-if __name__ == "__main__":
-#     with open("../data/final_tunes.json", "r") as f:
-#         filtered_tunes = json.load(f)
-    test_notes = [
-        {"pitch": "C", "octave": "", "accidental": None},
-        {"pitch": "D", "octave": "", "accidental": None},
-        {"pitch": "c", "octave": "", "accidental": None},
-        {"pitch": "C", "octave": "'", "accidental": None},
-        {"pitch": "G", "octave": ",", "accidental": None},
-        {"pitch": "F", "octave": "", "accidental": "^"},
-        {"pitch": "B", "octave": "", "accidental": "_"},
-        {"pitch": "F", "octave": "", "accidental": "="}
-    ]
+def get_key_signature(key):
+    key = key.strip()
 
-    for note in test_notes:
-        midi = get_midi_pitch(note)
-        midi = apply_accidental(midi, note["accidental"])
-        print(note, "->", midi)
+    signatures = {
+        "C": {}, "Am": {},
+        "G": {"F": 1}, "Em": {"F": 1},
+        "D": {"F": 1, "C": 1}, "Bm": {"F": 1, "C": 1},
+        "A": {"F": 1, "C": 1, "G": 1}, "F#m": {"F": 1, "C": 1, "G": 1},
+        "E": {"F": 1, "C": 1, "G": 1, "D": 1},
+        "B": {"F": 1, "C": 1, "G": 1, "D": 1, "A": 1},
+        "F": {"B": -1}, "Dm": {"B": -1},
+        "Bb": {"B": -1, "E": -1}, "Gm": {"B": -1, "E": -1},
+        "Eb": {"B": -1, "E": -1, "A": -1}, "Cm": {"B": -1, "E": -1, "A": -1},
+        "Ab": {"B": -1, "E": -1, "A": -1, "D": -1},
+        "Fm": {"B": -1, "E": -1, "A": -1, "D": -1},
+        "Db": {"B": -1, "E": -1, "A": -1, "D": -1, "G": -1},
+        "Bbm": {"B": -1, "E": -1, "A": -1, "D": -1, "G": -1},
+    }
+
+    return signatures.get(key, {})
+
+def get_note_accidental(note, key_signature, measure_accidentals):
+    pitch = note["pitch"].upper()
+    octave = note["octave"]
+
+    if note["accidental"] is not None:
+        accidental = note["accidental"]
+
+        if accidental == "^":
+            value = 1
+        elif accidental == "^^":
+            value = 2
+        elif accidental == "_":
+            value = -1
+        elif accidental == "__":
+            value = -2
+        else:
+            value = 0
+
+        measure_accidentals[(pitch, octave)] = value
+        return value
+
+    # check whether we already encountered an accidental for this note in the current measure
+    if (pitch, octave) in measure_accidentals:
+        return measure_accidentals[(pitch, octave)]
+
+    # otherwise use the key signature
+    return key_signature.get(pitch, 0)
+
+def get_final_pitch(note, key_signature, measure_accidentals):
+    midi_pitch = get_midi_pitch(note)
+
+    accidental = get_note_accidental(
+        note,
+        key_signature,
+        measure_accidentals
+    )
+
+    return midi_pitch + accidental
+
+def join_ties(events):
+    tied_events = []
+    tie_next = False
+
+    for event in events:
+        if event["type"] == "TIE":
+            tie_next = True
+            continue
+
+        if tie_next and len(tied_events) > 0:
+            previous = tied_events[-1]
+
+            if previous["type"] == "NOTE" and event["type"] == "NOTE":
+                if previous["notes"][0]["pitch"] == event["notes"][0]["pitch"]:
+                    previous["notes"][0]["duration"] += event["notes"][0]["duration"]
+                    tie_next = False
+                    continue
+
+        tied_events.append(event)
+        tie_next = False
+
+    return tied_events
+
+def get_tuplet_ratio(p, meter):
+    if p == 2:
+        return Fraction(3, 2)
+    elif p == 3:
+        return Fraction(2, 3)
+    elif p == 4:
+        return Fraction(3, 4)
+    elif p == 5:
+        return Fraction(2, 5) if meter in ["2/4", "3/4", "4/4"] else Fraction(3, 5)
+    elif p == 6:
+        return Fraction(2, 6)
+    else:
+        return Fraction(1)
+
+def interpret_tokens(tokens, header):
+    default_length = get_default_length(header)
+    key_signature = {}
+
+    for line in header:
+        if line.startswith("K:"):
+            key_signature = get_key_signature(line[2:])
+
+    measure_accidentals = {}
+    current_onset = Fraction(0)
+    meter = "4/4"
+
+    for line in header:
+        if line.startswith("M:"):
+            meter = line[2:]
+
+    tuplet_remaining = 0
+    tuplet_ratio = Fraction(1)
+
+    events = []
+
+    for token in tokens:
+        token_type = token["type"]
+
+        # handle field changes
+        if token_type == "FIELD":
+
+            if token["field"] == "L":
+                default_length = Fraction(token["value"])
+
+            elif token["field"] == "K":
+                key_signature = get_key_signature(token["value"])
+                measure_accidentals = {}
+
+            continue
+
+        # handle barlines
+        if token_type == "BARLINE":
+            measure_accidentals = {}
+            continue
+
+        # handle ties
+        if token_type == "TIE":
+            events.append({"type": "TIE"})
+            continue
+
+        # handle tuplets
+        if token_type == "TUPLET":
+            p = token["p"]
+            q = token["q"]
+
+            if q is None:
+                tuplet_ratio = get_tuplet_ratio(p, meter)
+            else:
+                tuplet_ratio = Fraction(q, p)
+
+            tuplet_remaining = token["r"] if token["r"] is not None else p
+            continue
+
+        # handle notes and chords
+        if token_type in ["NOTE", "CHORD"]:
+            event = {
+                "type": token_type,
+                "onset": current_onset,
+                "notes": []
+            }
+
+            longest_duration = Fraction(0)
+
+            for note in token["notes"]:
+                pitch = get_final_pitch(
+                    note,
+                    key_signature,
+                    measure_accidentals
+                )
+
+                duration = get_duration(
+                    note["duration"],
+                    default_length
+                )
+
+                if tuplet_remaining > 0:
+                    duration *= tuplet_ratio
+
+                event["notes"].append({
+                    "pitch": pitch,
+                    "duration": duration
+                })
+
+                if duration > longest_duration:
+                    longest_duration = duration
+
+            current_onset += longest_duration
+            if tuplet_remaining > 0:
+                tuplet_remaining -= 1
+
+                if tuplet_remaining == 0:
+                    tuplet_ratio = Fraction(1)
+            events.append(event)
+
+            continue
+
+        # handle rests
+        if token_type == "REST":
+            duration = get_duration(
+                token["duration"],
+                default_length
+            )
+
+            events.append({
+                "type": "REST",
+                "onset": current_onset,
+                "duration": duration
+            })
+
+            current_onset += duration
+
+    return events
+
+def create_midi(events, filename, tempo=120):
+    midi = pretty_midi.PrettyMIDI(initial_tempo=tempo)
+
+    # Acoustic Grand Piano
+    instrument = pretty_midi.Instrument(program=0)
+
+    # Convert whole-note durations to seconds
+    seconds_per_whole_note = 240 / tempo
+
+    for event in events:
+
+        if event["type"] in ["NOTE", "CHORD"]:
+
+            onset = float(event["onset"]) * seconds_per_whole_note
+
+            for note in event["notes"]:
+                pitch = note["pitch"]
+
+                duration = float(note["duration"]) * seconds_per_whole_note
+
+                midi_note = pretty_midi.Note(
+                    velocity=100,
+                    pitch=pitch,
+                    start=onset,
+                    end=onset + duration
+                )
+
+                instrument.notes.append(midi_note)
+
+    midi.instruments.append(instrument)
+    midi.write(filename)
+
+if __name__ == "__main__":
+    with open("../data/final_tunes.json", "r") as f:
+        final_tunes = json.load(f)
+
+    # tune = filtered_tunes[8]
+
+    # parts = split_abc_tune(tune["abc"])
+    # tokens = scan_body(parts["body"])
+
+    # events = interpret_tokens(tokens, parts["header"])
+
+    # print("TUNE:")
+    # for token in tokens:
+    #     print(token)
+
+    # print("\nINTERPRETATION")
+    # for event in events[:20]:
+    #     print(event)
+
+    all_events = []
+    errors = []
+
+    for i, tune in enumerate(final_tunes):
+
+        try:
+            parts = split_abc_tune(tune["abc"])
+            tokens = scan_body(parts["body"])
+
+            events = interpret_tokens(tokens, parts["header"])
+            events = join_ties(events)
+
+            all_events.append(events)
+
+        except Exception as e:
+            errors.append({
+                "index": i,
+                "source_file": tune["source_file"],
+                "error": str(e)
+            })
+
+    create_midi(all_events[0], "test_tune.mid")
+
+    # event_counts = {}
+
+    # for events in all_events:
+    #     for event in events:
+    #         event_type = event["type"]
+    #         event_counts[event_type] = event_counts.get(event_type, 0) + 1
+
+    # print(event_counts)
+
+    # pitches = []
+
+    # for events in all_events:
+    #     for event in events:
+    #         if event["type"] in ["NOTE", "CHORD"]:
+    #             for note in event["notes"]:
+    #                 pitches.append(note["pitch"])
+
+    # print("Lowest MIDI pitch:", min(pitches))
+    # print("Highest MIDI pitch:", max(pitches))
+    # print("Unique pitches:", len(set(pitches)))
+
+    # durations = []
+
+    # for events in all_events:
+    #     for event in events:
+    #         if event["type"] in ["NOTE", "CHORD"]:
+    #             for note in event["notes"]:
+    #                 durations.append(note["duration"])
+
+    #         elif event["type"] == "REST":
+    #             durations.append(event["duration"])
+
+    # print("Shortest duration:", min(durations))
+    # print("Longest duration:", max(durations))
+    # print("Unique durations:", len(set(durations)))
+
+    # keys = {}
+
+    # for tune in final_tunes:
+    #     parts = split_abc_tune(tune["abc"])
+
+    #     for line in parts["header"]:
+    #         if line.startswith("K:"):
+    #             key = line[2:].strip()
+    #             keys[key] = keys.get(key, 0) + 1
+
+    # print(keys)
+
+    # print("\nUnsupported keys:")
+
+    # for key in keys:
+    #     if key not in [
+    #         "C", "Am", "G", "Em", "D", "Bm", "A", "F#m",
+    #         "E", "B", "F", "Dm", "Bb", "Gm", "Eb", "Cm",
+    #         "Ab", "Fm", "Db", "Bbm"
+    #     ]:
+    #         print("Check this key:", key)
+    
