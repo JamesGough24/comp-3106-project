@@ -3,7 +3,6 @@ from pathlib import Path
 from collections import Counter, defaultdict
 import json
 from fractions import Fraction
-import pretty_midi
 
 # a note is made up of: optional accidental + pitch letter + octave marks + duration
 NOTE_PATTERN = re.compile(
@@ -814,7 +813,6 @@ if __name__ == "__main__":
     errors = []
 
     for i, tune in enumerate(final_tunes):
-
         try:
             parts = split_abc_tune(tune["abc"])
             tokens = scan_body(parts["body"])

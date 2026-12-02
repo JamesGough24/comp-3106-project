@@ -96,7 +96,7 @@ def decode_tune(token_ids, id_to_token):
                 pitches.append(pitch)
                 i += 1
 
-            i += 1  # Skip CHORD_END
+            i += 1  # skip CHORD_END
 
             duration = Fraction(id_to_token[token_ids[i]].replace("DUR_", ""))
 
@@ -158,28 +158,31 @@ if __name__ == "__main__":
 
     token_to_id, id_to_token = build_vocabulary(all_events)
 
-    original = all_events[0]
+    passed = 0
+    failed = []
 
-    encoded = encode_tune(original, token_to_id)
-    decoded = decode_tune(encoded, id_to_token)
+    for i, events in enumerate(all_events):
+        try:
+            encoded = encode_tune(events, token_to_id)
+            decoded = decode_tune(encoded, id_to_token)
 
-    print("Original events:", len(original))
-    print("Encoded tokens:", len(encoded))
-    print("Decoded events:", len(decoded))
+            assert len(events) == len(decoded)
 
-    print("First original event:", original[0])
-    print("First decoded event:", decoded[0])
+            for original, reconstructed in zip(events, decoded):
+                assert original["type"] == reconstructed["type"]
+                assert original["onset"] == reconstructed["onset"]
 
-    assert len(original) == len(decoded)
+                if original["type"] in ["NOTE", "CHORD"]:
+                    assert original["notes"] == reconstructed["notes"]
 
-    for original_event, decoded_event in zip(original, decoded):
-        assert original_event["type"] == decoded_event["type"]
-        assert original_event["onset"] == decoded_event["onset"]
+                elif original["type"] == "REST":
+                    assert original["duration"] == reconstructed["duration"]
 
-        if original_event["type"] in ["NOTE", "CHORD"]:
-            assert original_event["notes"] == decoded_event["notes"]
+            passed += 1
 
-        elif original_event["type"] == "REST":
-            assert original_event["duration"] == decoded_event["duration"]
+        except Exception as e:
+            failed.append((i, str(e)))
 
-    print("Round-trip test passed")
+    print("Passed:", passed)
+    print("Failed:", len(failed))
+    print("Errors:", failed[:10])
