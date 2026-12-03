@@ -1,6 +1,7 @@
 import random
 import torch
-from tokenizer import encode_tune
+from tokenizer import event_to_tokens
+
 
 def split_tunes(all_events, train_ratio=0.8, val_ratio=0.1):
     indices = list(range(len(all_events)))
@@ -25,34 +26,8 @@ def prepare_sequences(tunes, token_to_id, block_size=512):
     sequences = []
 
     for events in tunes:
-        # encode each event separately
-        event_tokens = []
-
-        for event in events:
-            if event["type"] == "NOTE":
-                note = event["notes"][0]
-                tokens = [
-                    token_to_id["NOTE"],
-                    token_to_id[f"PITCH_{note['pitch']}"],
-                    token_to_id[f"DUR_{note['duration']}"]
-                ]
-
-            elif event["type"] == "CHORD":
-                tokens = [token_to_id["CHORD_START"]]
-
-                for note in event["notes"]:
-                    tokens.append(token_to_id[f"PITCH_{note['pitch']}"])
-
-                tokens.append(token_to_id["CHORD_END"])
-                tokens.append(token_to_id[f"DUR_{event['notes'][0]['duration']}"])
-
-            elif event["type"] == "REST":
-                tokens = [
-                    token_to_id["REST"],
-                    token_to_id[f"DUR_{event['duration']}"]
-                ]
-
-            event_tokens.append(tokens)
+        # encode each event separately (shared logic lives in tokenizer.event_to_tokens)
+        event_tokens = [event_to_tokens(event, token_to_id) for event in events]
 
         # include BOS and EOS
         curr_chunk = [token_to_id["BOS"]]
@@ -93,11 +68,12 @@ def pad_sequences(sequences, token_to_id, block_size=512):
         torch.tensor(masks, dtype=torch.long)
     )
 
+
 def create_inputs_targets(data, pad_id):
     X = data[:, :-1]
-    Y = data[:, 1:]
+    Y = data[:, 1:].clone()
 
-    # ignore padding positions in the target (PyTorch cross-entropy loss ignores targets with value of -100)
+    # ignore padding positions in the target (PyTorch cross-entropy ignores targets equal to -100)
     Y[Y == pad_id] = -100
 
     return X, Y

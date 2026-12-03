@@ -677,7 +677,21 @@ def interpret_tokens(tokens, header):
 
         # handle barlines
         if token_type == "BARLINE":
+            events.append({
+                "type": "BARLINE",
+                "onset": current_onset,
+                "value": token["value"]
+            })
             measure_accidentals = {}
+            continue
+
+        # handle endings
+        if token_type == "ENDING":
+            events.append({
+                "type": "ENDING",
+                "onset": current_onset,
+                "number": token["number"]
+            })
             continue
 
         # handle ties
