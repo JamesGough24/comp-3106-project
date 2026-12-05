@@ -59,14 +59,14 @@ def make_loader(tunes, token_to_id, block_size, batch_size, shuffle):
 
 @torch.no_grad()
 def evaluate(model, loader, device):
-    """Token-weighted mean negative log-likelihood over non-padding targets."""
+    """Mean negative log-likelihood per real (non-padding) target token."""
     model.eval()
     total_nll, total_tokens = 0.0, 0
     for X, Y in loader:
         X, Y = X.to(device), Y.to(device)
         logits, _ = model(X)
         nll = F.cross_entropy(
-            logits.view(-1, logits.size(-1)), Y.view(-1),
+            logits.reshape(-1, logits.size(-1)), Y.reshape(-1),
             ignore_index=-100, reduction="sum",
         )
         total_nll += nll.item()
@@ -113,32 +113,22 @@ def main():
     model = MusicTransformer(cfg).to(device)
     print(f"Parameters: {model.num_params():,}")
 
-    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1, betas=(0.9, 0.95))
-    total_steps = args.max_epochs * len(train_loader)
-    warmup = min(100, total_steps // 10)
+    # constant learning rate (no warmup / decay schedule)
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.1)
 
-    def lr_at(step):
-        if step < warmup:
-            return args.lr * (step + 1) / warmup
-        progress = (step - warmup) / max(1, total_steps - warmup)
-        return args.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * progress)))
-
-    best_val, bad_epochs, step = float("inf"), 0, 0
+    best_val, bad_epochs = float("inf"), 0
     for epoch in range(1, args.max_epochs + 1):
         model.train()
         run_loss, n = 0.0, 0
         for X, Y in train_loader:
             X, Y = X.to(device), Y.to(device)
-            for g in opt.param_groups:
-                g["lr"] = lr_at(step)
-            _, loss = model(X, Y)
-            opt.zero_grad(set_to_none=True)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
+            _, loss = model(X, Y)            # guess, and measure how wrong
+            opt.zero_grad(set_to_none=True)  # wipe last step's adjustments
+            loss.backward()                  # work out how each weight should change
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)  # cap the change size
+            opt.step()                       # apply the change
             run_loss += loss.item()
             n += 1
-            step += 1
 
         val_nll = evaluate(model, val_loader, device)
         print(f"epoch {epoch:3d} | train loss {run_loss / n:.4f} | "

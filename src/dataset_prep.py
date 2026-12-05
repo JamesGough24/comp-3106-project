@@ -26,7 +26,7 @@ def prepare_sequences(tunes, token_to_id, block_size=512):
     sequences = []
 
     for events in tunes:
-        # encode each event separately (shared logic lives in tokenizer.event_to_tokens)
+        # encode each event separately
         event_tokens = [event_to_tokens(event, token_to_id) for event in events]
 
         # include BOS and EOS
