@@ -2,12 +2,22 @@ import random
 import torch
 from tokenizer import event_to_tokens
 
+"""
+Dataset preparation: move from tune events to training tensors.
+
+split_tunes             tunes -> train / val / test (80/10/10 by TUNE, so every script gets the same test set)
+prepare_sequences       tunes -> token-id chunks of at most block_size tokens, each BOS ... EOS (never cut inside an event)
+pad_sequences           chunks -> one tensor, padded on the right with PAD
+create_inputs_targets   tensor -> (X, Y): the model reads X and predicts Y, the same sequence shifted by one (and padding is ignored in Y)
+"""
 
 def split_tunes(all_events, train_ratio=0.8, val_ratio=0.1):
+    # using the specified train/val/test ratio (default 80/10/10)
     indices = list(range(len(all_events)))
     random.seed(42)
     random.shuffle(indices)
 
+    # training data is split by TUNES (not chunks, so no leakage occurs from chunks of the same tune landing in both training and testing)
     train_end = int(len(indices) * train_ratio)
     val_end = int(len(indices) * (train_ratio + val_ratio))
 
@@ -21,8 +31,8 @@ def split_tunes(all_events, train_ratio=0.8, val_ratio=0.1):
 
     return train_tunes, val_tunes, test_tunes
 
-
 def prepare_sequences(tunes, token_to_id, block_size=512):
+    # split each tune into at most 512 tokens (if spills over, creates new chunk)
     sequences = []
 
     for events in tunes:
@@ -47,10 +57,9 @@ def prepare_sequences(tunes, token_to_id, block_size=512):
 
     return sequences
 
-
 def pad_sequences(sequences, token_to_id, block_size=512):
+    # backfill chunks with 'PAD' tokens until they are exactly 512 tokens long (so they stack into one tensor)
     padded = []
-    masks = []
 
     pad_id = token_to_id["PAD"]
 
@@ -61,16 +70,16 @@ def pad_sequences(sequences, token_to_id, block_size=512):
         attention_mask = [1] * len(sequence) + [0] * padding_length
 
         padded.append(padded_sequence)
-        masks.append(attention_mask)
 
+    # torch.long so that it's an integer tensor (64-bit), which is necessary for looking up the integer token ids
     return (
-        torch.tensor(padded, dtype=torch.long),
-        torch.tensor(masks, dtype=torch.long)
+        torch.tensor(padded, dtype=torch.long)
     )
 
-
 def create_inputs_targets(data, pad_id):
+    # create vectors such that the model reads the token in X (token i) and predicts the token in Y (token i+1)
     X = data[:, :-1]
+    # use .clone() on Y so it doesn't view the same memory as X, thus overwriting X with -100 below
     Y = data[:, 1:].clone()
 
     # ignore padding positions in the target (PyTorch cross-entropy ignores targets equal to -100)
