@@ -26,7 +26,7 @@ Each folder is one round of 10 clips (clip_01.wav ... clip_10.wav, shuffled):
     5 seeds, so they are compared on the same starting points.
 -   The 15 real tunes are test tunes the model never trained on and are different from the 5 prompt tunes.
 -   Every clip is cut to CLIP_SECONDS and rendered with the same synthesizer (real tunes go through the same
-    token encode/decode as generated ones), so length and sound do not give the answer away.
+    token encode/decode as generated ones).
 
 Playing the clips and recording the answers is done manually.
 """
@@ -57,7 +57,6 @@ def load_test_tunes(token_to_id, id_to_token):
             tunes.append((events, round_trip))
     return tunes
 
-
 def trim_events(events, seconds):
     # cut a tune at `seconds`, drop later events and shorten the last note so every clip has the same length
     limit = Fraction(seconds) / Fraction(SECONDS_PER_WHOLE_NOTE)
@@ -73,7 +72,6 @@ def trim_events(events, seconds):
         out.append(e)
     return out
 
-
 def make_fake(runner, prompt_ids, seed, id_to_token):
     # one generated tune, if it ends before CLIP_SECONDS, try the next seed
     for attempt in range(MAX_RETRIES):
@@ -82,7 +80,6 @@ def make_fake(runner, prompt_ids, seed, id_to_token):
         if events and duration_seconds(events) >= CLIP_SECONDS:
             return events, seed + 1000 * attempt
     raise RuntimeError(f"generated tunes keep ending before {CLIP_SECONDS} s: lower CLIP_SECONDS")
-
 
 def main():
     device = pick_device()
