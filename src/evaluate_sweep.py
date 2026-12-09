@@ -74,6 +74,5 @@ def main():
         print(f"{g:>6}{s['speedup']:>13.2f}x{s['tokens_per_pass']:>15.2f}{m['speedup']:>15.2f}x{m['tokens_per_pass']:>17.2f}")
     print(f"\nSaved to {OUT_PATH}")
 
-
 if __name__ == "__main__":
     main()

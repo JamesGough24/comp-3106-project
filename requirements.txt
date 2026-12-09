@@ -1,0 +1,6 @@
+torch
+streamlit
+pandas
+matplotlib
+numpy
+pretty_midi

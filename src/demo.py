@@ -12,15 +12,6 @@ from dataset_prep import prepare_sequences
 from demo_stats import RealReference, analyze, histogram_frame, safe_decode, duration_seconds, FEATURES, FEATURE_TITLES
 from audio import render_wav, events_to_midi, piano_roll
 
-"""
-Demo: continue a melody with three decoders and compare speed.
-    -   Give the model the opening of a tune (type notes in ABC, take the start of a real test tune,
-        or start from nothing).
-    -   Baseline, speculative decoding and Medusa all continue it with the SAME seed and settings.
-    -   See time, speedup, acceptance rate, passes through the big model, hear and see each result.
-    -   "Pre-generated examples" tab works without running any model (fallback if something breaks).
-"""
-
 DATA_PATH = "../data/final_tunes.json"
 MEDUSA_PATH = "medusa.pt"
 BASELINE_PATH = "baseline.pt"
@@ -199,7 +190,7 @@ with tab_demo:
             with col:
                 st.markdown(f"**{LABELS[name]}**")
                 play(analyses[name]["events"], name, n_prompt_events, key=f"dl_{name}")
-        st.caption("Orange notes = your opening, blue notes = generated.")
+        st.caption("Orange notes = prompt, blue notes = generated.")
 
         st.subheader("Does it look like real music?")
         st.caption("Each number is shown next to the same number for real test tunes. 'Closer than X% of real tunes' = how many real tunes "
